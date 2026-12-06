@@ -1,0 +1,21 @@
+# Gradle / build output
+.gradle/
+build/
+.kotlin/
+
+# Machine-specific
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Signing keys and service credentials: never commit
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+
+# Built packages
+*.apk
+*.aab
