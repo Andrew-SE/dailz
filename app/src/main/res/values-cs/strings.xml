@@ -1,4 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Daily</string>
+
+    <!-- Extreme mód -->
+    <string name="channel_extreme_name">Extreme mód</string>
+    <string name="channel_extreme_description">Budík, který nepřestane, dokud nesplníš úkol.</string>
+    <string name="extreme_notification_title">Vyřeš úkol, jinak hluk neskončí</string>
+    <string name="extreme_notification_text">Klepnutím ho otevřeš. Odmazání nepomůže.</string>
+    <string name="extreme_title">Vypočítej to. Pak to přestane.</string>
+    <string name="extreme_submit">OK</string>
+    <string name="extreme_paused_for_call">Během hovoru je ticho. Pak to pokračuje.</string>
+    <plurals name="extreme_mistakes">
+        <item quantity="one">Špatně. Zatím %d chyba.</item>
+        <item quantity="few">Špatně. Zatím %d chyby.</item>
+        <item quantity="many">Špatně. Zatím %d chyby.</item>
+        <item quantity="other">Špatně. Zatím %d chyb.</item>
+    </plurals>
+    <string name="extreme_voice_sample">Vstávej! Dokud to nevypočítáš, nepřestanu řvát!</string>
 </resources>

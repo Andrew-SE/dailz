@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Daily</string>
+
+    <!-- Extreme mode -->
+    <string name="channel_extreme_name">Extreme mode</string>
+    <string name="channel_extreme_description">The alarm that keeps going until you finish the task.</string>
+    <string name="extreme_notification_title">Solve the task to stop the noise</string>
+    <string name="extreme_notification_text">Tap to open it. Swiping this away will not help.</string>
+    <string name="extreme_title">Solve it. Then it stops.</string>
+    <string name="extreme_submit">OK</string>
+    <string name="extreme_paused_for_call">Paused during the call. It comes back.</string>
+    <plurals name="extreme_mistakes">
+        <item quantity="one">Wrong. %d mistake so far.</item>
+        <item quantity="other">Wrong. %d mistakes so far.</item>
+    </plurals>
+    <string name="extreme_voice_sample">Get up! I will not stop yelling until you solve this!</string>
 </resources>

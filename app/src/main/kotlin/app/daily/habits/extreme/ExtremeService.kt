@@ -1,0 +1,269 @@
+package app.daily.habits.extreme
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.Settings
+import android.util.Log
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import app.daily.core.audio.SirenPattern
+import app.daily.core.tasks.Difficulty
+import app.daily.core.tasks.MathTaskGenerator
+import app.daily.habits.BuildConfig
+import app.daily.habits.R
+import app.daily.habits.data.DeviceStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Owns an extreme session from the alarm firing until the task is solved: the noise, the alarm volume,
+ * the wake lock and the notification that leads to the task screen. The screen is only a view of
+ * [ExtremeSession]; closing it does not stop anything here.
+ */
+class ExtremeService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var store: DeviceStore
+    private lateinit var audioManager: AudioManager
+
+    private var audio: AudioEngine? = null
+    private var volume: VolumeGuard? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var session: Job? = null
+    private var ringing = false
+    private var pausedForCall = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        store = DeviceStore(this)
+        audioManager = getSystemService(AudioManager::class.java)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always first: it is owed after startForegroundService(), and it re-posts a swiped-away notification.
+        promoteToForeground()
+        when {
+            ringing -> Unit
+            intent?.action == ACTION_START -> startRinging("alarm")
+            store.ringing -> startRinging("restarted after the process was killed")
+            else -> stopRinging(reason = null)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        if (ringing) store.log("service: destroyed while ringing")
+        releaseResources()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun startRinging(reason: String) {
+        ringing = true
+        store.ringing = true
+        store.pendingExtremeAt = 0
+        store.log("service: ringing ($reason)")
+
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daily:extreme")
+            .apply { acquire(SAFETY_CAP_MS + WAKE_LOCK_MARGIN_MS) }
+
+        val problem = MathTaskGenerator().next(Difficulty.EASY)
+        if (BuildConfig.DEBUG) Log.d(TAG, "problem: ${problem.text} = ${problem.answer}")
+        ExtremeSession.begin(problem)
+
+        volume = VolumeGuard(this, store).also { it.begin() }
+        audio = AudioEngine(this, store::log).also { it.start(SirenPattern.WAIL, VoiceLines.file(this)) }
+        vibrate(true)
+        openTaskScreenIfPermitted()
+
+        session = scope.launch {
+            launch { watchWhileRinging() }
+            ExtremeSession.state.first { !it.active }
+            stopRinging("task solved")
+        }
+    }
+
+    /** Polls the few things that have no reliable callback on every Android version we support. */
+    private suspend fun watchWhileRinging() {
+        val startedAt = SystemClock.elapsedRealtime()
+        while (scope.isActive && ringing) {
+            val inCall = audioManager.mode != AudioManager.MODE_NORMAL
+            if (inCall != pausedForCall) setPausedForCall(inCall)
+            if (!pausedForCall && volume?.enforce() == true) store.log("volume: lowered by user, pushed back to max")
+            if (SystemClock.elapsedRealtime() - startedAt > SAFETY_CAP_MS) {
+                stopRinging("safety cap reached")
+                return
+            }
+            delay(WATCH_INTERVAL_MS)
+        }
+    }
+
+    private fun setPausedForCall(paused: Boolean) {
+        pausedForCall = paused
+        ExtremeSession.setPausedForCall(paused)
+        if (paused) {
+            store.log("service: phone call (audio mode ${audioManager.mode}), pausing")
+            audio?.pause()
+            vibrate(false)
+        } else {
+            store.log("service: call over, resuming")
+            audio?.resume()
+            vibrate(true)
+        }
+    }
+
+    private fun stopRinging(reason: String?) {
+        if (reason != null) store.log("service: stopped ($reason)")
+        val current = session
+        session = null
+        releaseResources()
+        ExtremeSession.end()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        current?.cancel()
+    }
+
+    private fun releaseResources() {
+        ringing = false
+        pausedForCall = false
+        store.ringing = false
+        audio?.release()
+        audio = null
+        vibrate(false)
+        volume?.restore()
+        volume = null
+        wakeLock?.takeIf { it.isHeld }?.release()
+        wakeLock = null
+    }
+
+    private fun promoteToForeground() {
+        createChannel()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createChannel() {
+        // Silent channel: the service makes the noise itself, at alarm volume, for as long as it takes.
+        val channel = NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_HIGH)
+            .setName(getString(R.string.channel_extreme_name))
+            .setDescription(getString(R.string.channel_extreme_description))
+            .setSound(null, null)
+            .setVibrationEnabled(false)
+            .build()
+        NotificationManagerCompat.from(this).createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val openTask = PendingIntent.getActivity(
+            this,
+            REQUEST_OPEN_TASK,
+            ExtremeActivity.intent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        // Since Android 14 the user can swipe this away; the swipe brings it straight back.
+        val repost = PendingIntent.getForegroundService(
+            this,
+            REQUEST_REPOST,
+            Intent(this, ExtremeService::class.java).setAction(ACTION_REPOST),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle(getString(R.string.extreme_notification_title))
+            .setContentText(getString(R.string.extreme_notification_text))
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(openTask)
+            .setFullScreenIntent(openTask, true)
+            .setDeleteIntent(repost)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .build()
+    }
+
+    /**
+     * The full-screen intent only takes over a locked phone. With "display over other apps" granted,
+     * the service may also open the task screen while the phone is in use.
+     */
+    private fun openTaskScreenIfPermitted() {
+        if (!Settings.canDrawOverlays(this)) return
+        store.log("service: overlay permission granted, opening task screen directly")
+        try {
+            startActivity(ExtremeActivity.intent(this))
+        } catch (e: RuntimeException) {
+            store.log("service: direct start failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun vibrate(on: Boolean) {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(VibratorManager::class.java).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+        if (!on) return vibrator.cancel()
+        val effect = VibrationEffect.createWaveform(VIBRATION_PATTERN, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+        }
+    }
+
+    companion object {
+        private const val TAG = "Daily"
+        private const val ACTION_START = "app.daily.habits.extreme.START"
+        private const val ACTION_REPOST = "app.daily.habits.extreme.REPOST"
+        private const val CHANNEL_ID = "extreme"
+        private const val NOTIFICATION_ID = 1
+        private const val REQUEST_OPEN_TASK = 2001
+        private const val REQUEST_REPOST = 2002
+        private const val WATCH_INTERVAL_MS = 300L
+        private const val WAKE_LOCK_MARGIN_MS = 60_000L
+        private val VIBRATION_PATTERN = longArrayOf(0, 700, 300)
+
+        /** A phone left ringing alone stops by itself after this long. */
+        const val SAFETY_CAP_MS = 30 * 60 * 1000L
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, ExtremeService::class.java).setAction(ACTION_START),
+            )
+        }
+    }
+}
