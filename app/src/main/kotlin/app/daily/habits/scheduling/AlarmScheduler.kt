@@ -8,7 +8,9 @@ import android.os.Build
 import app.daily.habits.MainActivity
 import app.daily.habits.data.DeviceStore
 import app.daily.habits.extreme.ExtremeAlarmReceiver
+import app.daily.core.extreme.SessionRules
 import app.daily.habits.extreme.ExtremeSession
+import app.daily.habits.extreme.VolumeGuard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -54,11 +56,18 @@ object AlarmScheduler {
         val at = store.pendingExtremeAt
         val now = System.currentTimeMillis()
         if (store.ringing && !ExtremeSession.state.value.active) {
-            // The last session was cut off mid-ring (reboot, update, crash). The task is still owed.
-            store.log("reschedule ($reason): unfinished session, resuming")
-            scheduleExtreme(context, now + CATCH_UP_DELAY_MS)
-            return
+            if (SessionRules.isStillOwed(store.ringingSince, now)) {
+                // The session was cut off mid-ring (reboot, update, crash). The task is still owed.
+                store.log("reschedule ($reason): unfinished session, resuming")
+                scheduleExtreme(context, now + CATCH_UP_DELAY_MS)
+                return
+            }
+            // Ended long ago by a force-stop or a dead battery: it must not start screaming days later.
+            store.log("reschedule ($reason): stale session dropped")
+            store.ringingSince = 0
         }
+        // A session that died without cleaning up leaves the alarm volume at maximum.
+        if (!store.ringing && store.savedAlarmVolume >= 0) VolumeGuard(context, store).restore()
         when {
             at == 0L -> store.log("reschedule ($reason): nothing pending")
             at > now -> {

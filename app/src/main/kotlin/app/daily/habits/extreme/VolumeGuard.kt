@@ -37,7 +37,9 @@ class VolumeGuard(context: Context, private val store: DeviceStore) {
         val saved = store.savedAlarmVolume
         if (saved < 0) return
         setVolume(saved)
-        store.savedAlarmVolume = -1
+        // Android 17 silently ignores volume changes made from the background. Keep the saved level until
+        // the change is seen to have taken effect, so a later attempt can still put it back.
+        if (audio.isVolumeFixed || audio.getStreamVolume(AudioManager.STREAM_ALARM) == saved) store.savedAlarmVolume = -1
     }
 
     private fun setVolume(level: Int): Boolean = try {

@@ -139,10 +139,19 @@ fun SpikePanel() {
                 }) { Text(label) }
             }
         }
-        OutlinedButton(onClick = {
-            AlarmScheduler.cancelExtreme(context)
-            tick++
-        }) { Text("Zrušit naplánované") }
+        // Long delays are for leaving the phone untouched, to catch a vendor's battery saver killing the alarm.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, hours) in listOf("Za 1 h" to 1, "Za 8 h" to 8)) {
+                Button(onClick = {
+                    AlarmScheduler.scheduleExtreme(context, System.currentTimeMillis() + hours * 3_600_000L)
+                    tick++
+                }) { Text(label) }
+            }
+            OutlinedButton(onClick = {
+                AlarmScheduler.cancelExtreme(context)
+                tick++
+            }) { Text("Zrušit") }
+        }
 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Heading("Záznam (nejnovější nahoře)", Modifier.weight(1f))

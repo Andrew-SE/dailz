@@ -24,6 +24,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.daily.core.audio.SirenPattern
+import app.daily.core.extreme.SessionRules
 import app.daily.core.tasks.Difficulty
 import app.daily.core.tasks.MathTaskGenerator
 import app.daily.habits.BuildConfig
@@ -71,7 +72,8 @@ class ExtremeService : Service() {
         when {
             ringing -> Unit
             intent?.action == ACTION_START -> startRinging("alarm")
-            store.ringing -> startRinging("restarted after the process was killed")
+            SessionRules.isStillOwed(store.ringingSince, System.currentTimeMillis()) ->
+                startRinging("restarted after the process was killed")
             else -> leaveForeground()
         }
         return START_STICKY
@@ -86,13 +88,15 @@ class ExtremeService : Service() {
 
     private fun startRinging(reason: String) {
         ringing = true
-        store.ringing = true
+        // A restart continues the same session, so the safety cap keeps counting from the original start.
+        val now = System.currentTimeMillis()
+        if (!SessionRules.isStillOwed(store.ringingSince, now)) store.ringingSince = now
         store.pendingExtremeAt = 0
         store.log("service: ringing ($reason)")
 
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "daily:extreme")
-            .apply { acquire(SAFETY_CAP_MS + WAKE_LOCK_MARGIN_MS) }
+            .apply { acquire(SessionRules.SAFETY_CAP_MS + WAKE_LOCK_MARGIN_MS) }
 
         val problem = MathTaskGenerator().next(Difficulty.EASY)
         if (BuildConfig.DEBUG) Log.d(TAG, "problem: ${problem.text} = ${problem.answer}")
@@ -106,14 +110,14 @@ class ExtremeService : Service() {
         session = scope.launch {
             launch { watchWhileRinging() }
             ExtremeSession.state.first { !it.active }
-            stopRinging("task solved")
+            stopRinging(ExtremeSession.endReason)
         }
     }
 
     /** Polls the few things that have no reliable callback on every Android version we support. */
     private suspend fun watchWhileRinging() {
-        val startedAt = SystemClock.elapsedRealtime()
-        var hiddenSince = startedAt
+        val ringingSince = store.ringingSince
+        var hiddenSince = SystemClock.elapsedRealtime()
         while (scope.isActive && ringing) {
             val now = SystemClock.elapsedRealtime()
             val inCall = audioManager.mode != AudioManager.MODE_NORMAL
@@ -126,7 +130,7 @@ class ExtremeService : Service() {
                 hiddenSince = now
                 raiseTaskScreen()
             }
-            if (now - startedAt > SAFETY_CAP_MS) {
+            if (SessionRules.capReached(ringingSince, System.currentTimeMillis())) {
                 stopRinging("safety cap reached")
                 return
             }
@@ -155,7 +159,7 @@ class ExtremeService : Service() {
         val finished = session
         session = null
         releaseResources()
-        ExtremeSession.end()
+        ExtremeSession.end(reason)
         finished?.cancel()
         leaveForeground()
     }
@@ -168,7 +172,7 @@ class ExtremeService : Service() {
     private fun releaseResources() {
         ringing = false
         pausedForCall = false
-        store.ringing = false
+        store.ringingSince = 0
         audio?.release()
         audio = null
         vibrate(false)
@@ -289,9 +293,6 @@ class ExtremeService : Service() {
         private const val WATCH_INTERVAL_MS = 300L
         private const val WAKE_LOCK_MARGIN_MS = 60_000L
         private val VIBRATION_PATTERN = longArrayOf(0, 700, 300)
-
-        /** A phone left ringing alone stops by itself after this long. */
-        const val SAFETY_CAP_MS = 30 * 60 * 1000L
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(

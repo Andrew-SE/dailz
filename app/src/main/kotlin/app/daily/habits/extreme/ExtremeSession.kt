@@ -23,6 +23,10 @@ object ExtremeSession {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** Why the most recent session ended; the service records it. */
+    var endReason: String = ""
+        private set
+
     fun begin(problem: MathProblem) {
         _state.value = State(active = true, problem = problem)
     }
@@ -33,7 +37,7 @@ object ExtremeSession {
         val problem = current.problem
         if (!current.active || problem == null) return false
         if (answer == problem.answer) {
-            _state.value = State()
+            end("task solved")
             return true
         }
         _state.update { it.copy(mistakes = it.mistakes + 1) }
@@ -44,7 +48,8 @@ object ExtremeSession {
 
     fun setScreenVisible(visible: Boolean) = _state.update { it.copy(screenVisible = visible) }
 
-    fun end() {
+    fun end(reason: String) {
+        if (_state.value.active) endReason = reason
         _state.value = State()
     }
 }

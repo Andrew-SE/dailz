@@ -21,10 +21,15 @@ class DeviceStore(context: Context) {
         get() = prefs.getLong(KEY_PENDING, 0L)
         set(value) = prefs.edit(commit = true) { putLong(KEY_PENDING, value) }
 
-    /** True from the moment an extreme session starts ringing until it ends. Survives process death. */
-    var ringing: Boolean
-        get() = prefs.getBoolean(KEY_RINGING, false)
-        set(value) = prefs.edit(commit = true) { putBoolean(KEY_RINGING, value) }
+    /**
+     * Wall-clock millis when the current extreme session began ringing, or 0 when nothing is ringing.
+     * Survives process death and reboot, so a cut-off session can resume and its safety cap keeps counting.
+     */
+    var ringingSince: Long
+        get() = prefs.getLong(KEY_RINGING_SINCE, 0L)
+        set(value) = prefs.edit(commit = true) { putLong(KEY_RINGING_SINCE, value) }
+
+    val ringing: Boolean get() = ringingSince != 0L
 
     /** Alarm volume to put back after a session, or -1. Kept here so a killed process can still restore it. */
     var savedAlarmVolume: Int
@@ -48,7 +53,7 @@ class DeviceStore(context: Context) {
     private companion object {
         const val TAG = "Daily"
         const val KEY_PENDING = "pending_extreme_at"
-        const val KEY_RINGING = "ringing"
+        const val KEY_RINGING_SINCE = "ringing_since"
         const val KEY_SAVED_VOLUME = "saved_alarm_volume"
         const val KEY_LOG = "log"
         const val MAX_LOG_LINES = 120

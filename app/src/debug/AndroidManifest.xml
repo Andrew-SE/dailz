@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Test tooling, debug builds only: lets the developer silence a ringing phone from the computer. -->
+        <receiver
+            android:name=".debug.DebugStopReceiver"
+            android:directBootAware="true"
+            android:exported="true" />
+    </application>
+</manifest>
