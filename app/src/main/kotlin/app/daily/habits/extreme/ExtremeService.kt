@@ -55,6 +55,7 @@ class ExtremeService : Service() {
     private var session: Job? = null
     private var ringing = false
     private var pausedForCall = false
+    private var notificationId = NOTIFICATION_ID
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,7 +72,7 @@ class ExtremeService : Service() {
             ringing -> Unit
             intent?.action == ACTION_START -> startRinging("alarm")
             store.ringing -> startRinging("restarted after the process was killed")
-            else -> stopRinging(reason = null)
+            else -> leaveForeground()
         }
         return START_STICKY
     }
@@ -100,7 +101,7 @@ class ExtremeService : Service() {
         volume = VolumeGuard(this, store).also { it.begin() }
         audio = AudioEngine(this, store::log).also { it.start(SirenPattern.WAIL, VoiceLines.file(this)) }
         vibrate(true)
-        openTaskScreenIfPermitted()
+        openTaskScreen()
 
         session = scope.launch {
             launch { watchWhileRinging() }
@@ -112,11 +113,20 @@ class ExtremeService : Service() {
     /** Polls the few things that have no reliable callback on every Android version we support. */
     private suspend fun watchWhileRinging() {
         val startedAt = SystemClock.elapsedRealtime()
+        var hiddenSince = startedAt
         while (scope.isActive && ringing) {
+            val now = SystemClock.elapsedRealtime()
             val inCall = audioManager.mode != AudioManager.MODE_NORMAL
             if (inCall != pausedForCall) setPausedForCall(inCall)
             if (!pausedForCall && volume?.enforce() == true) store.log("volume: lowered by user, pushed back to max")
-            if (SystemClock.elapsedRealtime() - startedAt > SAFETY_CAP_MS) {
+            // Never during a call: the task screen must not get in the way of answering or hanging up.
+            if (pausedForCall || ExtremeSession.state.value.screenVisible) {
+                hiddenSince = now
+            } else if (now - hiddenSince >= RAISE_AFTER_HIDDEN_MS) {
+                hiddenSince = now
+                raiseTaskScreen()
+            }
+            if (now - startedAt > SAFETY_CAP_MS) {
                 stopRinging("safety cap reached")
                 return
             }
@@ -138,15 +148,21 @@ class ExtremeService : Service() {
         }
     }
 
-    private fun stopRinging(reason: String?) {
-        if (reason != null) store.log("service: stopped ($reason)")
-        val current = session
+    private fun stopRinging(reason: String) {
+        // Ending the session wakes the coroutine that waits for it, which calls back in here: once is enough.
+        if (!ringing) return
+        store.log("service: stopped ($reason)")
+        val finished = session
         session = null
         releaseResources()
         ExtremeSession.end()
+        finished?.cancel()
+        leaveForeground()
+    }
+
+    private fun leaveForeground() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
-        current?.cancel()
     }
 
     private fun releaseResources() {
@@ -166,10 +182,26 @@ class ExtremeService : Service() {
         createChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(notificationId, notification)
         }
+    }
+
+    /**
+     * The task screen was left (Home, power button, another app). Opening it directly works when Android
+     * permits it; a notification under a fresh id makes the system honour the full-screen intent again,
+     * which an update of the existing notification would not.
+     */
+    private fun raiseTaskScreen() {
+        store.log("service: task screen hidden, bringing it back")
+        try {
+            startActivity(ExtremeActivity.intent(this))
+        } catch (e: RuntimeException) {
+            store.log("service: direct start failed: ${e.javaClass.simpleName}")
+        }
+        notificationId = if (notificationId == NOTIFICATION_ID) NOTIFICATION_ID_ALTERNATE else NOTIFICATION_ID
+        promoteToForeground()
     }
 
     private fun createChannel() {
@@ -214,12 +246,12 @@ class ExtremeService : Service() {
     }
 
     /**
-     * The full-screen intent only takes over a locked phone. With "display over other apps" granted,
-     * the service may also open the task screen while the phone is in use.
+     * The full-screen intent only takes over a locked phone. Opening the screen directly also covers the
+     * phone being in use, but Android allows that only while the app is visible or the user has granted
+     * "display over other apps"; otherwise the system quietly ignores the request.
      */
-    private fun openTaskScreenIfPermitted() {
-        if (!Settings.canDrawOverlays(this)) return
-        store.log("service: overlay permission granted, opening task screen directly")
+    private fun openTaskScreen() {
+        store.log("service: opening task screen directly (overlay permission: ${Settings.canDrawOverlays(this)})")
         try {
             startActivity(ExtremeActivity.intent(this))
         } catch (e: RuntimeException) {
@@ -250,6 +282,8 @@ class ExtremeService : Service() {
         private const val ACTION_REPOST = "app.daily.habits.extreme.REPOST"
         private const val CHANNEL_ID = "extreme"
         private const val NOTIFICATION_ID = 1
+        private const val NOTIFICATION_ID_ALTERNATE = 2
+        private const val RAISE_AFTER_HIDDEN_MS = 5_000L
         private const val REQUEST_OPEN_TASK = 2001
         private const val REQUEST_REPOST = 2002
         private const val WATCH_INTERVAL_MS = 300L

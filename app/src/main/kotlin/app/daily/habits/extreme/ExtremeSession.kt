@@ -16,6 +16,8 @@ object ExtremeSession {
         val problem: MathProblem? = null,
         val mistakes: Int = 0,
         val pausedForCall: Boolean = false,
+        /** Whether the task screen is currently on display; the service brings it back when it is not. */
+        val screenVisible: Boolean = false,
     )
 
     private val _state = MutableStateFlow(State())
@@ -39,6 +41,8 @@ object ExtremeSession {
     }
 
     fun setPausedForCall(paused: Boolean) = _state.update { it.copy(pausedForCall = paused) }
+
+    fun setScreenVisible(visible: Boolean) = _state.update { it.copy(screenVisible = visible) }
 
     fun end() {
         _state.value = State()

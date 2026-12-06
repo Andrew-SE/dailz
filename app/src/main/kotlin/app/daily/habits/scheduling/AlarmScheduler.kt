@@ -8,6 +8,7 @@ import android.os.Build
 import app.daily.habits.MainActivity
 import app.daily.habits.data.DeviceStore
 import app.daily.habits.extreme.ExtremeAlarmReceiver
+import app.daily.habits.extreme.ExtremeSession
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +53,12 @@ object AlarmScheduler {
         val store = DeviceStore(context)
         val at = store.pendingExtremeAt
         val now = System.currentTimeMillis()
+        if (store.ringing && !ExtremeSession.state.value.active) {
+            // The last session was cut off mid-ring (reboot, update, crash). The task is still owed.
+            store.log("reschedule ($reason): unfinished session, resuming")
+            scheduleExtreme(context, now + CATCH_UP_DELAY_MS)
+            return
+        }
         when {
             at == 0L -> store.log("reschedule ($reason): nothing pending")
             at > now -> {

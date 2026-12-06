@@ -1,5 +1,6 @@
 package app.daily.habits.extreme
 
+import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -78,18 +79,40 @@ class ExtremeActivity : ComponentActivity() {
         }
     }
 
-    /** Lets a physical keyboard (and test tooling) answer, and stops the volume keys from being a mute button. */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean = when (keyCode) {
-        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> consume { typeDigit(keyCode - KeyEvent.KEYCODE_0) }
-        in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> consume { typeDigit(keyCode - KeyEvent.KEYCODE_NUMPAD_0) }
-        KeyEvent.KEYCODE_DEL -> consume { deleteDigit() }
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> consume { submit() }
-        KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> true
-        else -> super.onKeyDown(keyCode, event)
+    override fun onStart() {
+        super.onStart()
+        ExtremeSession.setScreenVisible(true)
     }
 
-    private inline fun consume(action: () -> Unit): Boolean {
-        action()
+    override fun onStop() {
+        ExtremeSession.setScreenVisible(false)
+        super.onStop()
+    }
+
+    /**
+     * Lets a physical keyboard (and test tooling) answer, and stops the volume keys from being a mute
+     * button. Handled before the view tree sees the keys: otherwise Enter would press whichever keypad
+     * button happens to hold focus.
+     */
+    // androidx marks its own dispatchKeyEvent as library-internal, which lint also applies to this
+    // ordinary Activity override and its super call.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handled = when (val code = event.keyCode) {
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> onPress(event) { typeDigit(code - KeyEvent.KEYCODE_0) }
+            in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 ->
+                onPress(event) { typeDigit(code - KeyEvent.KEYCODE_NUMPAD_0) }
+            KeyEvent.KEYCODE_DEL -> onPress(event) { deleteDigit() }
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> onPress(event) { submit() }
+            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE -> true
+            else -> false
+        }
+        return handled || super.dispatchKeyEvent(event)
+    }
+
+    /** Acts on the key going down and swallows the matching key-up as well. */
+    private inline fun onPress(event: KeyEvent, action: () -> Unit): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) action()
         return true
     }
 

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Exact alarms: granted at install on Android 13+; older versions use the user-granted variant. -->
@@ -39,6 +40,7 @@
         </activity>
 
         <!-- The alarm path is direct-boot aware so it works before the first unlock after a reboot. -->
+        <!-- showWhenLocked / turnScreenOn exist from API 27; on API 26 the activity sets window flags instead. -->
         <activity
             android:name=".extreme.ExtremeActivity"
             android:directBootAware="true"
@@ -47,7 +49,8 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:taskAffinity=".extreme"
-            android:turnScreenOn="true" />
+            android:turnScreenOn="true"
+            tools:targetApi="o_mr1" />
 
         <service
             android:name=".extreme.ExtremeService"

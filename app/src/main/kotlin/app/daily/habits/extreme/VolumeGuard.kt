@@ -1,7 +1,9 @@
 package app.daily.habits.extreme
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import app.daily.habits.data.DeviceStore
 
 /** Holds the alarm volume at maximum while ringing and puts the user's own level back afterwards. */
@@ -16,10 +18,20 @@ class VolumeGuard(context: Context, private val store: DeviceStore) {
 
     /** Call repeatedly while ringing. Returns true when the volume had been lowered and was pushed back. */
     fun enforce(): Boolean {
+        if (audio.isVolumeFixed) return false
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-        if (audio.isVolumeFixed || audio.getStreamVolume(AudioManager.STREAM_ALARM) >= max) return false
-        return setVolume(max)
+        val current = audio.getStreamVolume(AudioManager.STREAM_ALARM)
+        if (headphonesConnected()) {
+            // Full alarm volume straight into someone's ears can damage hearing: cap it and never raise it.
+            val cap = max / 2
+            if (current > cap) setVolume(cap)
+            return false
+        }
+        return current < max && setVolume(max)
     }
+
+    private fun headphonesConnected(): Boolean =
+        audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in IN_EAR_OUTPUTS }
 
     fun restore() {
         val saved = store.savedAlarmVolume
@@ -34,5 +46,18 @@ class VolumeGuard(context: Context, private val store: DeviceStore) {
     } catch (e: SecurityException) {
         store.log("volume: change refused: ${e.message}")
         false
+    }
+
+    private companion object {
+        /** Outputs that sit in or on the ear. Bluetooth speakers also report as A2DP; capping those is the safe side. */
+        val IN_EAR_OUTPUTS = buildSet {
+            add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+            add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+            add(AudioDeviceInfo.TYPE_USB_HEADSET)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+            add(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) add(AudioDeviceInfo.TYPE_HEARING_AID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
     }
 }
